@@ -1,0 +1,24 @@
+import { createApp } from './app.js';
+import { env } from './config/env.js';
+import { Database } from './db/database.js';
+import { seedDatabase } from './db/seedData.js';
+
+async function bootstrap(): Promise<void> {
+  const db = new Database();
+  await db.runMigrations();
+  if (env.nodeEnv !== 'production') {
+    await db.withTransaction(async (tx) => {
+      await seedDatabase(tx);
+    });
+  }
+
+  const app = createApp(db);
+  app.listen(env.port, () => {
+    console.log(`RIANA WANGI API listening on http://localhost:${env.port}`);
+  });
+}
+
+bootstrap().catch((err) => {
+  console.error('Failed to start server:', err);
+  process.exit(1);
+});

@@ -1,0 +1,21 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: riana_wangi_postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: riana_user
+      POSTGRES_PASSWORD: riana_dev_password_change_me
+      POSTGRES_DB: riana_wangi
+    ports:
+      - "5432:5432"
+    volumes:
+      - riana_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U riana_user -d riana_wangi"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  riana_pgdata:
