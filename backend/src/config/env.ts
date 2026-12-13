@@ -9,6 +9,7 @@ export const env = {
   databaseUrl:
     process.env.DATABASE_URL ??
     'postgresql://riana_user:riana_dev_password_change_me@localhost:5432/riana_wangi',
+  databaseSsl: process.env.DATABASE_SSL === 'true',
   jwtAccessSecret:
     process.env.JWT_ACCESS_SECRET ?? 'dev-only-access-secret-change-in-prod-32c',
   jwtRefreshSecret:
@@ -36,3 +37,27 @@ export const env = {
   grabWebhookSecret:
     process.env.GRABEXPRESS_WEBHOOK_SECRET ?? 'dev-only-grab-webhook-secret',
 };
+
+export function assertProductionEnv(): void {
+  if (env.nodeEnv !== 'production') {
+    return;
+  }
+
+  const missingOrWeak: string[] = [];
+  if (env.jwtAccessSecret.startsWith('dev-only-') || env.jwtAccessSecret.length < 32) {
+    missingOrWeak.push('JWT_ACCESS_SECRET');
+  }
+  if (env.jwtRefreshSecret.startsWith('dev-only-') || env.jwtRefreshSecret.length < 32) {
+    missingOrWeak.push('JWT_REFRESH_SECRET');
+  }
+  if (missingOrWeak.length > 0) {
+    throw new Error(
+      `Unsafe production environment variables: ${missingOrWeak.join(', ')}. Set strong secrets (32+ chars) before starting in production.`,
+    );
+  }
+  if (env.corsOrigin === '*') {
+    console.warn(
+      'WARNING: CORS_ORIGIN is set to "*" in production. Restrict it to your Admin and Web app domains.',
+    );
+  }
+}

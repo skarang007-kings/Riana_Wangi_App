@@ -14,8 +14,22 @@ import '../../state/app_state.dart';
 import '../catalog/product_catalog_screen.dart';
 import '../product_detail/product_detail_screen.dart';
 
-class HomeScreen extends StatelessWidget {
+class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key});
+
+  @override
+  State<HomeScreen> createState() => _HomeScreenState();
+}
+
+class _HomeScreenState extends State<HomeScreen> {
+  final ScrollController _scrollController = ScrollController();
+  int _lastRefreshTick = 0;
+
+  @override
+  void dispose() {
+    _scrollController.dispose();
+    super.dispose();
+  }
 
   void _openCatalog(
     BuildContext context, {
@@ -93,10 +107,36 @@ class HomeScreen extends StatelessWidget {
     final cols = Responsive.productGridColumns(context);
     final isTablet = Responsive.isTablet(context);
 
+    if (state.homeRefreshTick != _lastRefreshTick) {
+      _lastRefreshTick = state.homeRefreshTick;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (_scrollController.hasClients && _scrollController.offset > 0) {
+          _scrollController.animateTo(
+            0,
+            duration: const Duration(milliseconds: 260),
+            curve: Curves.easeOutCubic,
+          );
+        }
+      });
+    }
+
     return Scaffold(
       backgroundColor: AppColors.background,
-      body: CustomScrollView(
-        slivers: [
+      body: RefreshIndicator(
+        color: AppColors.primaryGreen,
+        onRefresh: state.refreshHome,
+        child: CustomScrollView(
+          controller: _scrollController,
+          physics: const AlwaysScrollableScrollPhysics(),
+          slivers: [
+            if (state.isCatalogLoading)
+              const SliverToBoxAdapter(
+                child: LinearProgressIndicator(
+                  minHeight: 3,
+                  color: AppColors.accentGreen,
+                  backgroundColor: AppColors.deepForest,
+                ),
+              ),
           // Top atmospheric emerald header matching reference
           SliverToBoxAdapter(
             child: Container(
@@ -463,6 +503,7 @@ class HomeScreen extends StatelessWidget {
 
           const SliverToBoxAdapter(child: SizedBox(height: 28)),
         ],
+        ),
       ),
     );
   }

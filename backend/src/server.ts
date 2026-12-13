@@ -1,9 +1,11 @@
 import { createApp } from './app.js';
-import { env } from './config/env.js';
+import { assertProductionEnv, env } from './config/env.js';
 import { Database } from './db/database.js';
 import { seedDatabase } from './db/seedData.js';
 
 async function bootstrap(): Promise<void> {
+  assertProductionEnv();
+
   const db = new Database();
   await db.runMigrations();
   if (env.nodeEnv !== 'production') {
@@ -13,8 +15,8 @@ async function bootstrap(): Promise<void> {
   }
 
   const app = createApp(db);
-  app.listen(env.port, () => {
-    console.log(`RIANA WANGI API listening on http://localhost:${env.port}`);
+  app.listen(env.port, '0.0.0.0', () => {
+    console.log(`RIANA WANGI API listening on http://0.0.0.0:${env.port}`);
   });
 }
 

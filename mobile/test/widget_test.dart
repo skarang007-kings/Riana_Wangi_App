@@ -13,6 +13,7 @@ import 'package:riana_wangi/features/categories/categories_screen.dart';
 import 'package:riana_wangi/features/checkout/checkout_preview_screen.dart';
 import 'package:riana_wangi/features/checkout/qris_payment_screen.dart';
 import 'package:riana_wangi/features/onboarding/onboarding_screen.dart';
+import 'package:riana_wangi/features/orders/order_detail_screen.dart';
 import 'package:riana_wangi/features/product_detail/product_detail_screen.dart';
 import 'package:riana_wangi/features/shell/main_shell.dart';
 import 'package:riana_wangi/features/splash/splash_screen.dart';
@@ -423,5 +424,97 @@ void main() {
       find.text('Anda sudah memberikan penilaian untuk produk ini.'),
       findsOneWidget,
     );
+  });
+
+  testWidgets(
+      'Home icon refreshes home, add-to-cart popup dismisses in 3s, and Orders detail flow works',
+      (WidgetTester tester) async {
+    final state = AppState();
+    await state.initialize();
+
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+
+    // 1. Pressing Home icon triggers home refresh
+    await tester.pumpWidget(
+      RianaWangiApp(
+        appState: state,
+        homeOverride: const MainShell(),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final navBar = find.byType(NavigationBar);
+    await tester.tap(find.descendant(of: navBar, matching: find.text('Belanja')));
+    await tester.pumpAndSettle();
+    expect(state.currentTabIndex, 1);
+
+    final beforeTick = state.homeRefreshTick;
+    await tester.tap(find.descendant(of: navBar, matching: find.text('Beranda')));
+    await tester.pumpAndSettle();
+    expect(state.currentTabIndex, 0);
+    expect(state.homeRefreshTick, greaterThan(beforeTick));
+
+    // Tapping Home icon while already on Home also refreshes
+    final secondTick = state.homeRefreshTick;
+    await tester.tap(find.descendant(of: navBar, matching: find.text('Beranda')));
+    await tester.pumpAndSettle();
+    expect(state.homeRefreshTick, greaterThan(secondTick));
+
+    // 2. Add to cart popup disappears automatically after 3 seconds
+    final product = CatalogRepository.products.first;
+    await tester.pumpWidget(
+      RianaWangiApp(
+        appState: state,
+        homeOverride: ProductDetailScreen(product: product),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Tambah ke Keranjang'));
+    await tester.pump();
+    expect(find.text('Produk ditambahkan ke keranjang'), findsOneWidget);
+
+    await tester.pump(const Duration(seconds: 3));
+    await tester.pumpAndSettle();
+    expect(find.text('Produk ditambahkan ke keranjang'), findsNothing);
+
+    // 3. Complete Orders screen -> tap order -> OrderDetailScreen
+    await tester.pumpWidget(
+      RianaWangiApp(
+        appState: state,
+        homeOverride: const MainShell(),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.descendant(of: navBar, matching: find.text('Pesanan')));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Semua'), findsOneWidget);
+    expect(find.text('Belum Bayar'), findsOneWidget);
+    expect(find.text('Sedang Dikemas'), findsOneWidget);
+    expect(find.textContaining('Dikirim'), findsWidgets);
+
+    // Tap the first order card to navigate to OrderDetailScreen
+    await tester.tap(find.textContaining('261206754FDCCC').first);
+    await tester.pumpAndSettle();
+
+    expect(find.byType(OrderDetailScreen), findsOneWidget);
+    expect(find.text('NO. PESANAN. 261206754FDCCC'), findsOneWidget);
+    expect(find.text('Alamat Pengiriman'), findsOneWidget);
+
+    await tester.scrollUntilVisible(
+      find.text('Lihat Lainnya'),
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Lihat Lainnya'), findsOneWidget);
+
+    await tester.tap(find.text('Lihat Lainnya'));
+    await tester.pumpAndSettle();
+    expect(find.text('Sembunyikan'), findsOneWidget);
   });
 }

@@ -76,6 +76,7 @@ class _QrisPaymentScreenState extends State<QrisPaymentScreen> {
       final payment = res['payment'] as Map<String, dynamic>;
       final nextStatus = payment['status'].toString();
       if (nextStatus == 'PAID') {
+        state.markOrderPaid(widget.session.orderId);
         await state.recordPurchasedProducts(widget.session.productIds);
         await state.clearSelectedCartItems();
       }
@@ -272,6 +273,7 @@ class _QrisPaymentScreenState extends State<QrisPaymentScreen> {
                       OutlinedButton(
                         onPressed: () async {
                           final state = context.read<AppState>();
+                          state.markOrderPaid(widget.session.orderId);
                           await state.recordPurchasedProducts(
                             widget.session.productIds,
                           );

@@ -64,7 +64,13 @@ class MainShell extends StatelessWidget {
           children: [
             NavigationRail(
               selectedIndex: state.currentTabIndex,
-              onDestinationSelected: state.setTab,
+              onDestinationSelected: (idx) {
+                if (idx == 0) {
+                  state.refreshHome();
+                } else {
+                  state.setTab(idx);
+                }
+              },
               backgroundColor: AppColors.surface,
               indicatorColor: AppColors.softGreenTint,
               labelType: NavigationRailLabelType.all,
@@ -133,7 +139,13 @@ class MainShell extends StatelessWidget {
             elevation: 0,
             indicatorColor: AppColors.softGreenTint,
             selectedIndex: state.currentTabIndex,
-            onDestinationSelected: state.setTab,
+            onDestinationSelected: (idx) {
+              if (idx == 0) {
+                state.refreshHome();
+              } else {
+                state.setTab(idx);
+              }
+            },
             labelBehavior: NavigationDestinationLabelBehavior.alwaysShow,
             destinations: navItems
                 .map(

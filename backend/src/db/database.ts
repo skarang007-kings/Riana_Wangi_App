@@ -15,10 +15,12 @@ export class Database {
   private readonly pool: Pool;
 
   constructor(pool?: Pool) {
+    const useSsl = env.databaseSsl || /sslmode=require/i.test(env.databaseUrl);
     this.pool =
       pool ??
       new Pool({
         connectionString: env.databaseUrl,
+        ssl: useSsl ? { rejectUnauthorized: false } : undefined,
         max: 15,
         idleTimeoutMillis: 30000,
       });

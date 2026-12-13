@@ -7,6 +7,7 @@ import '../core/localization/app_strings.dart';
 import '../data/models/address.dart';
 import '../data/models/cart_item.dart';
 import '../data/models/category.dart';
+import '../data/models/order_model.dart';
 import '../data/models/product.dart';
 import '../data/models/product_review.dart';
 import '../data/models/user_profile.dart';
@@ -62,8 +63,11 @@ class AppState extends ChangeNotifier {
   UserProfile _user = UserProfile.demoCustomer;
   bool _isLoggedIn = false;
   int _currentTabIndex = 0;
+  int _homeRefreshTick = 0;
 
   // Catalog state
+  List<ProductCategory> _categories = List.of(CatalogRepository.categories);
+  List<Product> _products = List.of(CatalogRepository.products);
   String _searchQuery = '';
   String _selectedCategoryId = 'all';
   PriceFilter _priceFilter = PriceFilter.all;
@@ -79,8 +83,9 @@ class AppState extends ChangeNotifier {
   bool _useRewardPoints = false;
   bool _notificationsEnabled = true;
 
-  // Purchases & Product Reviews state
+  // Purchases, Orders & Product Reviews state
   final Set<String> _purchasedProductIds = {};
+  final List<CustomerOrder> _orders = [];
   final Map<String, List<ProductReview>> _reviewsByProduct = {};
   final Map<String, int> _extraReviewCountByProduct = {};
   final Map<String, double> _ratingOverrideByProduct = {};
@@ -109,9 +114,10 @@ class AppState extends ChangeNotifier {
   UserProfile get user => _user;
   bool get isLoggedIn => _isLoggedIn;
   int get currentTabIndex => _currentTabIndex;
+  int get homeRefreshTick => _homeRefreshTick;
 
-  List<ProductCategory> get categories => CatalogRepository.categories;
-  List<Product> get allProducts => CatalogRepository.products;
+  List<ProductCategory> get categories => List.unmodifiable(_categories);
+  List<Product> get allProducts => List.unmodifiable(_products);
   String get searchQuery => _searchQuery;
   String get selectedCategoryId => _selectedCategoryId;
   PriceFilter get priceFilter => _priceFilter;
@@ -127,6 +133,7 @@ class AppState extends ChangeNotifier {
   int get voucherDiscountAmount => _voucherDiscountAmount;
   bool get useRewardPoints => _useRewardPoints;
   bool get notificationsEnabled => _notificationsEnabled;
+  List<CustomerOrder> get orders => List.unmodifiable(_orders);
   List<UserAddress> get addresses => List.unmodifiable(_addresses);
   UserAddress? get primaryAddress {
     if (_addresses.isEmpty) return null;
@@ -194,6 +201,7 @@ class AppState extends ChangeNotifier {
     }
 
     _seedDefaultReviews();
+    _seedDefaultOrders();
     final savedReviewsRaw = _prefs?.getString(_keyProductReviews);
     if (savedReviewsRaw != null && savedReviewsRaw.isNotEmpty) {
       try {
@@ -239,6 +247,14 @@ class AppState extends ChangeNotifier {
     if (_currentTabIndex == index) return;
     _currentTabIndex = index;
     notifyListeners();
+  }
+
+  /// Called whenever the user taps the Home icon (from another tab or while on Home).
+  Future<void> refreshHome() async {
+    _homeRefreshTick++;
+    _currentTabIndex = 0;
+    notifyListeners();
+    await refreshCatalog();
   }
 
   // Auth & Onboarding
@@ -333,14 +349,41 @@ class AppState extends ChangeNotifier {
     _isCatalogLoading = true;
     _catalogError = null;
     notifyListeners();
-    await Future<void>.delayed(const Duration(milliseconds: 350));
+    if (api.isEnabled) {
+      try {
+        final catsFuture = api.get('/api/v1/categories');
+        final prodsFuture = api.get('/api/v1/products?limit=50');
+        final catsRes = await catsFuture;
+        final prodsRes = await prodsFuture;
+
+        final rawCats = (catsRes['categories'] as List<dynamic>? ?? const [])
+            .whereType<Map<String, dynamic>>()
+            .map(ProductCategory.fromJson)
+            .toList();
+        if (rawCats.isNotEmpty) {
+          _categories = rawCats;
+        }
+
+        final rawProds = (prodsRes['products'] as List<dynamic>? ?? const [])
+            .whereType<Map<String, dynamic>>()
+            .map(Product.fromJson)
+            .toList();
+        if (rawProds.isNotEmpty) {
+          _products = rawProds;
+        }
+      } catch (err) {
+        _catalogError = err.toString();
+      }
+    } else {
+      await Future<void>.delayed(const Duration(milliseconds: 120));
+    }
     _isCatalogLoading = false;
     notifyListeners();
   }
 
   List<Product> get filteredProducts {
     final query = _searchQuery.trim().toLowerCase();
-    final items = CatalogRepository.products.where((p) {
+    final items = _products.where((p) {
       if (_selectedCategoryId != 'all' && p.categoryId != _selectedCategoryId) {
         return false;
       }
@@ -378,19 +421,19 @@ class AppState extends ChangeNotifier {
   }
 
   List<Product> get popularProducts =>
-      CatalogRepository.products.where((p) => p.isPopular).toList();
+      _products.where((p) => p.isPopular).toList();
 
   List<Product> get bestSellerProducts =>
-      CatalogRepository.products.where((p) => p.isBestSeller).toList();
+      _products.where((p) => p.isBestSeller).toList();
 
   List<Product> get newArrivalProducts =>
-      CatalogRepository.products.where((p) => p.isNewArrival).toList();
+      _products.where((p) => p.isNewArrival).toList();
 
   List<Product> get recommendedProducts =>
-      CatalogRepository.products.where((p) => p.isRecommended).toList();
+      _products.where((p) => p.isRecommended).toList();
 
   List<Product> relatedProductsFor(Product product) {
-    return CatalogRepository.products
+    return _products
         .where((p) => p.id != product.id)
         .take(4)
         .toList();
@@ -667,18 +710,456 @@ class AppState extends ChangeNotifier {
     final now = DateTime.now();
     final orderNumber = 'RW-${now.year}${now.month.toString().padLeft(2, '0')}${now.day.toString().padLeft(2, '0')}-${now.millisecondsSinceEpoch % 9000 + 1000}';
     final amount = cartTotal;
+    final selected = List<CartItem>.from(selectedCartItems);
+    final addr = primaryAddress;
+    final shipping = estimatedShippingCost;
+    final subtotal = cartSubtotal;
+    final voucherDisc = _voucherDiscountAmount;
+    final pointsDisc = appliedPointsDiscount;
+    final timeStr =
+        '${now.day.toString().padLeft(2, '0')}-${now.month.toString().padLeft(2, '0')}-${now.year} ${now.hour.toString().padLeft(2, '0')}:${now.minute.toString().padLeft(2, '0')}';
+    final qrisPayload =
+        '00020101021226580014ID.CO.QRIS.DEV0118RIANA-WANGI-MOCK520459995303360540${amount}5802ID5911RIANA WANGI6007JAKARTA62180114${orderNumber}6304MOCK';
+    final expiresAt = now.add(const Duration(minutes: 15));
+
+    if (selected.isNotEmpty) {
+      _orders.insert(
+        0,
+        CustomerOrder(
+          id: 'mock-$orderNumber',
+          orderNumber: orderNumber,
+          status: CustomerOrderStatus.waitingPayment,
+          createdAtLabel: timeStr,
+          estimatedArrivalLabel:
+              '${(now.day + 1).toString().padLeft(2, '0')}-${now.month.toString().padLeft(2, '0')}-${now.year}',
+          guaranteeDeadlineLabel:
+              '${(now.day + 3).toString().padLeft(2, '0')}-${now.month.toString().padLeft(2, '0')}-${now.year}',
+          courierName: courierCode == 'grabexpress'
+              ? 'GrabExpress Instant'
+              : 'GoSend Instant',
+          trackingNumber: 'RW-${courierCode.toUpperCase()}-$orderNumber',
+          recipientName: addr?.recipientName ?? user.name,
+          recipientPhone: addr?.phone ?? user.phone,
+          shippingAddress: addr?.formattedLine ??
+              'Jl. Kemang Raya No. 28, Mampang Prapatan, Jakarta Selatan 12730',
+          items: selected
+              .map(
+                (c) => OrderLineItemModel(
+                  productId: c.productId,
+                  variantId: c.variantId,
+                  nameId: c.titleId,
+                  nameEn: c.titleEn,
+                  variantLabel: c.variantLabel,
+                  imageAsset: c.imageAsset,
+                  quantity: c.quantity,
+                  unitPrice: c.unitPrice,
+                  originalUnitPrice: c.originalUnitPrice,
+                ),
+              )
+              .toList(),
+          trackingEvents: [
+            OrderTrackingEvent(
+              timeLabel: timeStr,
+              titleId: 'Pesanan berhasil dibuat',
+              titleEn: 'Order placed successfully',
+              detailId: 'Menunggu konfirmasi pembayaran QRIS.',
+              detailEn: 'Waiting for QRIS payment confirmation.',
+              isLatest: true,
+            ),
+          ],
+          subtotal: subtotal,
+          shippingFee: shipping == 0 ? 18000 : shipping,
+          shippingDiscount: shipping == 0 ? 18000 : 0,
+          voucherDiscount: voucherDisc,
+          pointsDiscount: pointsDisc,
+          serviceFee: 0,
+          totalAmount: amount,
+          paymentMethod: 'QRIS',
+          qrisPayload: qrisPayload,
+          qrisExpiresAt: expiresAt,
+        ),
+      );
+      notifyListeners();
+    }
+
     return QrisCheckoutSession(
       orderId: 'mock-$orderNumber',
       orderNumber: orderNumber,
       amount: amount,
-      qrisPayload:
-          '00020101021226580014ID.CO.QRIS.DEV0118RIANA-WANGI-MOCK520459995303360540${amount}5802ID5911RIANA WANGI6007JAKARTA62180114${orderNumber}6304MOCK',
-      expiresAt: now.add(const Duration(minutes: 15)),
+      qrisPayload: qrisPayload,
+      expiresAt: expiresAt,
       status: 'PENDING',
       isMock: true,
       courierCode: courierCode,
       productIds: purchasedIds,
     );
+  }
+
+  void markOrderPaid(String orderId) {
+    final idx = _orders.indexWhere((o) => o.id == orderId);
+    if (idx < 0) return;
+    final now = DateTime.now();
+    final timeStr =
+        '${now.day.toString().padLeft(2, '0')}-${now.month.toString().padLeft(2, '0')}-${now.year} ${now.hour.toString().padLeft(2, '0')}:${now.minute.toString().padLeft(2, '0')}';
+    final old = _orders[idx];
+    _orders[idx] = CustomerOrder(
+      id: old.id,
+      orderNumber: old.orderNumber,
+      sellerName: old.sellerName,
+      sellerBadge: old.sellerBadge,
+      status: CustomerOrderStatus.packing,
+      createdAtLabel: old.createdAtLabel,
+      paidAtLabel: timeStr,
+      estimatedArrivalLabel: old.estimatedArrivalLabel,
+      guaranteeDeadlineLabel: old.guaranteeDeadlineLabel,
+      courierName: old.courierName,
+      trackingNumber: old.trackingNumber,
+      recipientName: old.recipientName,
+      recipientPhone: old.recipientPhone,
+      shippingAddress: old.shippingAddress,
+      items: old.items,
+      trackingEvents: [
+        OrderTrackingEvent(
+          timeLabel: timeStr,
+          titleId: 'Pembayaran terkonfirmasi & pesanan sedang dikemas',
+          titleEn: 'Payment confirmed & order is being packed',
+          detailId: 'Tim Riana Wangi sedang menyiapkan paket botanikal Anda.',
+          detailEn: 'Riana Wangi team is preparing your botanical package.',
+          isLatest: true,
+        ),
+        ...old.trackingEvents.map(
+          (e) => OrderTrackingEvent(
+            timeLabel: e.timeLabel,
+            titleId: e.titleId,
+            titleEn: e.titleEn,
+            detailId: e.detailId,
+            detailEn: e.detailEn,
+            isLatest: false,
+          ),
+        ),
+      ],
+      subtotal: old.subtotal,
+      protectionFee: old.protectionFee,
+      shippingFee: old.shippingFee,
+      shippingDiscount: old.shippingDiscount,
+      voucherDiscount: old.voucherDiscount,
+      pointsDiscount: old.pointsDiscount,
+      serviceFee: old.serviceFee,
+      totalAmount: old.totalAmount,
+      paymentMethod: old.paymentMethod,
+    );
+    notifyListeners();
+  }
+
+  void requestOrderReturn(String orderId) {
+    final idx = _orders.indexWhere((o) => o.id == orderId);
+    if (idx < 0) return;
+    _orders[idx] = _orders[idx].copyWith(
+      status: CustomerOrderStatus.returnRequested,
+    );
+    notifyListeners();
+  }
+
+  Future<void> buyOrderAgain(CustomerOrder order) async {
+    for (final item in order.items) {
+      final prod = _products.cast<Product?>().firstWhere(
+            (p) => p?.id == item.productId,
+            orElse: () => null,
+          );
+      if (prod == null) continue;
+      final variant = prod.variants.cast<ProductVariant?>().firstWhere(
+            (v) => v?.id == item.variantId,
+            orElse: () => prod.variants.first,
+          );
+      if (variant != null) {
+        await addToCart(prod, variant, quantity: item.quantity);
+      }
+    }
+  }
+
+  void _seedDefaultOrders() {
+    if (_orders.isNotEmpty) return;
+    _orders.addAll([
+      const CustomerOrder(
+        id: 'ord-rw-01',
+        orderNumber: '261206754FDCCC',
+        sellerName: 'Riana Wangi Official Store',
+        sellerBadge: 'Official',
+        status: CustomerOrderStatus.shipping,
+        createdAtLabel: '06-12-2026 15:47',
+        paidAtLabel: '06-12-2026 15:47',
+        shippedAtLabel: '06-12-2026 16:02',
+        estimatedArrivalLabel: '07-12-2026',
+        guaranteeDeadlineLabel: '09-12-2026',
+        courierName: 'GoSend Instant',
+        trackingNumber: 'RWGS06436988102B',
+        recipientName: 'Nadia Putri',
+        recipientPhone: '(+62) 812 8490 3210',
+        shippingAddress:
+            'Jl. Kemang Raya No. 28, Dekat Taman Kemang, Bangka, Mampang Prapatan, Jakarta Selatan, DKI Jakarta, 12730',
+        items: [
+          OrderLineItemModel(
+            productId: 'rw-edp-01',
+            variantId: 'edp01-50',
+            nameId: 'Riana Wangi Rimba Melati EDP',
+            nameEn: 'Riana Wangi Rimba Melati EDP',
+            variantLabel: '50 ml',
+            imageAsset: 'assets/images/perfume_emerald.png',
+            quantity: 1,
+            unitPrice: 249000,
+            originalUnitPrice: 320000,
+          ),
+        ],
+        trackingEvents: [
+          OrderTrackingEvent(
+            timeLabel: 'Hari ini 14:57',
+            titleId: 'Pesanan dalam Pengiriman',
+            titleEn: 'Out for Delivery',
+            detailId: 'Pesanan dalam proses pengantaran.',
+            detailEn: 'Courier is on the way to your address.',
+            isLatest: true,
+          ),
+          OrderTrackingEvent(
+            timeLabel: 'Hari ini 14:57',
+            titleId: 'Kurir sudah ditugaskan. Pesanan akan dikirim.',
+            titleEn: 'Courier assigned. Parcel is ready for delivery.',
+          ),
+          OrderTrackingEvent(
+            timeLabel: 'Hari ini 14:38',
+            titleId: 'Pesanan diproses di lokasi transit Jakarta Selatan Hub.',
+            titleEn: 'Processed at South Jakarta Hub.',
+          ),
+          OrderTrackingEvent(
+            timeLabel: 'Hari ini 14:16',
+            titleId: 'Pesanan tiba di lokasi transit Jakarta Selatan Hub.',
+            titleEn: 'Arrived at South Jakarta Hub.',
+          ),
+          OrderTrackingEvent(
+            timeLabel: 'Hari ini 13:26',
+            titleId:
+                'Pesanan dikirim dari lokasi sortir Kemang DC ke Jakarta Selatan Hub via instan.',
+            titleEn: 'Departed from Kemang Sorting DC to South Jakarta Hub.',
+          ),
+          OrderTrackingEvent(
+            timeLabel: 'Hari ini 09:10',
+            titleId: 'Pesanan telah disortir di Kemang Botanical DC.',
+            titleEn: 'Sorted at Kemang Botanical DC.',
+          ),
+        ],
+        subtotal: 249000,
+        protectionFee: 1000,
+        shippingFee: 18000,
+        shippingDiscount: 18000,
+        voucherDiscount: 37350,
+        serviceFee: 1000,
+        totalAmount: 213650,
+        paymentMethod: 'QRIS',
+      ),
+      const CustomerOrder(
+        id: 'ord-rw-02',
+        orderNumber: '261205812ABX90',
+        sellerName: 'Riana Wangi Home Scent',
+        sellerBadge: 'Official',
+        status: CustomerOrderStatus.shipping,
+        createdAtLabel: '05-12-2026 11:20',
+        paidAtLabel: '05-12-2026 11:22',
+        shippedAtLabel: '05-12-2026 14:10',
+        estimatedArrivalLabel: '07-12-2026',
+        guaranteeDeadlineLabel: '09-12-2026',
+        courierName: 'GrabExpress Instant',
+        trackingNumber: 'RWGE88210445190A',
+        recipientName: 'Nadia Putri',
+        recipientPhone: '(+62) 812 8490 3210',
+        shippingAddress:
+            'Jl. Kemang Raya No. 28, Dekat Taman Kemang, Bangka, Mampang Prapatan, Jakarta Selatan, DKI Jakarta, 12730',
+        items: [
+          OrderLineItemModel(
+            productId: 'rw-dif-01',
+            variantId: 'dif01-120',
+            nameId: 'Serambi Teh Hijau Reed Diffuser',
+            nameEn: 'Green Tea Sanctuary Reed Diffuser',
+            variantLabel: '120 ml (White Tea)',
+            imageAsset: 'assets/images/reed_diffuser.png',
+            quantity: 1,
+            unitPrice: 165000,
+            originalUnitPrice: 215000,
+          ),
+        ],
+        trackingEvents: [
+          OrderTrackingEvent(
+            timeLabel: 'Hari ini 12:15',
+            titleId: 'Pesanan telah disortir di Jakarta Selatan Hub.',
+            titleEn: 'Sorted at South Jakarta Hub.',
+            detailId: 'Kurir GrabExpress sedang menuju lokasi Anda.',
+            detailEn: 'GrabExpress courier is heading to your address.',
+            isLatest: true,
+          ),
+          OrderTrackingEvent(
+            timeLabel: '05-12-2026 14:10',
+            titleId: 'Pesanan diserahkan ke kurir GrabExpress.',
+            titleEn: 'Handed over to GrabExpress courier.',
+          ),
+        ],
+        subtotal: 165000,
+        shippingFee: 20000,
+        shippingDiscount: 0,
+        voucherDiscount: 0,
+        serviceFee: 1000,
+        totalAmount: 186000,
+        paymentMethod: 'QRIS',
+      ),
+      const CustomerOrder(
+        id: 'ord-rw-03',
+        orderNumber: '261206991PACK1',
+        sellerName: 'Riana Wangi Official Store',
+        sellerBadge: 'Official',
+        status: CustomerOrderStatus.packing,
+        createdAtLabel: '06-12-2026 19:05',
+        paidAtLabel: '06-12-2026 19:06',
+        estimatedArrivalLabel: '08-12-2026',
+        guaranteeDeadlineLabel: '10-12-2026',
+        courierName: 'GoSend Instant',
+        trackingNumber: 'Menunggu pickup kurir',
+        recipientName: 'Nadia Putri',
+        recipientPhone: '(+62) 812 8490 3210',
+        shippingAddress:
+            'Jl. Kemang Raya No. 28, Dekat Taman Kemang, Bangka, Mampang Prapatan, Jakarta Selatan, DKI Jakarta, 12730',
+        items: [
+          OrderLineItemModel(
+            productId: 'rw-cnd-01',
+            variantId: 'cnd01-200',
+            nameId: 'Senja Kayu Manis Soy Candle',
+            nameEn: 'Cinnamon Dusk Soy Candle',
+            variantLabel: '200 g (Ceramic Jar)',
+            imageAsset: 'assets/images/scented_candle.png',
+            quantity: 1,
+            unitPrice: 189000,
+            originalUnitPrice: 230000,
+          ),
+        ],
+        trackingEvents: [
+          OrderTrackingEvent(
+            timeLabel: '06-12-2026 19:15',
+            titleId: 'Pesanan sedang dikemas oleh tim Riana Wangi.',
+            titleEn: 'Order is being packed by Riana Wangi.',
+            detailId: 'Dilapisi bubble wrap ramah lingkungan.',
+            detailEn: 'Wrapped securely with eco-protective packaging.',
+            isLatest: true,
+          ),
+        ],
+        subtotal: 189000,
+        shippingFee: 18000,
+        shippingDiscount: 0,
+        voucherDiscount: 20000,
+        serviceFee: 1000,
+        totalAmount: 188000,
+        paymentMethod: 'QRIS',
+      ),
+      CustomerOrder(
+        id: 'ord-rw-04',
+        orderNumber: '261207102WAIT9',
+        sellerName: 'Riana Wangi Official Store',
+        sellerBadge: 'Official',
+        status: CustomerOrderStatus.waitingPayment,
+        createdAtLabel: '07-12-2026 10:12',
+        estimatedArrivalLabel: '08-12-2026',
+        guaranteeDeadlineLabel: '10-12-2026',
+        courierName: 'GoSend Instant',
+        trackingNumber: 'Belum diterbitkan',
+        recipientName: 'Nadia Putri',
+        recipientPhone: '(+62) 812 8490 3210',
+        shippingAddress:
+            'Jl. Kemang Raya No. 28, Dekat Taman Kemang, Bangka, Mampang Prapatan, Jakarta Selatan, DKI Jakarta, 12730',
+        items: const [
+          OrderLineItemModel(
+            productId: 'rw-set-01',
+            variantId: 'set01-melati',
+            nameId: 'Riana Wangi Signature Hampers Set',
+            nameEn: 'Riana Wangi Signature Gift Set',
+            variantLabel: 'Set Rimba Melati',
+            imageAsset: 'assets/images/gift_set.jpg',
+            quantity: 1,
+            unitPrice: 349000,
+            originalUnitPrice: 480000,
+          ),
+        ],
+        trackingEvents: const [
+          OrderTrackingEvent(
+            timeLabel: '07-12-2026 10:12',
+            titleId: 'Menunggu pembayaran QRIS.',
+            titleEn: 'Waiting for QRIS payment.',
+            detailId: 'Segera selesaikan pembayaran sebelum kedaluwarsa.',
+            detailEn: 'Complete payment before the QRIS code expires.',
+            isLatest: true,
+          ),
+        ],
+        subtotal: 349000,
+        shippingFee: 18000,
+        shippingDiscount: 18000,
+        voucherDiscount: 0,
+        serviceFee: 1000,
+        totalAmount: 350000,
+        paymentMethod: 'QRIS',
+        qrisPayload:
+            '00020101021226580014ID.CO.QRIS.DEV0118RIANA-WANGI-MOCK5204599953033605403500005802ID5911RIANA WANGI6007JAKARTA62180114261207102WAIT96304MOCK',
+        qrisExpiresAt: DateTime.now().add(const Duration(minutes: 15)),
+      ),
+      const CustomerOrder(
+        id: 'ord-rw-05',
+        orderNumber: '261129441DONE7',
+        sellerName: 'Riana Wangi Official Store',
+        sellerBadge: 'Official',
+        status: CustomerOrderStatus.completed,
+        createdAtLabel: '29-11-2026 09:30',
+        paidAtLabel: '29-11-2026 09:31',
+        shippedAtLabel: '29-11-2026 11:00',
+        completedAtLabel: '29-11-2026 13:18',
+        estimatedArrivalLabel: '29-11-2026',
+        guaranteeDeadlineLabel: '01-12-2026',
+        courierName: 'GoSend Instant',
+        trackingNumber: 'RWGS261129441DONE',
+        recipientName: 'Nadia Putri',
+        recipientPhone: '(+62) 812 8490 3210',
+        shippingAddress:
+            'Jl. Kemang Raya No. 28, Dekat Taman Kemang, Bangka, Mampang Prapatan, Jakarta Selatan, DKI Jakarta, 12730',
+        items: [
+          OrderLineItemModel(
+            productId: 'rw-mist-01',
+            variantId: 'mist01-100',
+            nameId: 'Embun Pagi Botanical Body Mist',
+            nameEn: 'Morning Dew Botanical Body Mist',
+            variantLabel: '100 ml (Morning Dew)',
+            imageAsset: 'assets/images/body_mist.png',
+            quantity: 1,
+            unitPrice: 119000,
+            originalUnitPrice: 149000,
+          ),
+        ],
+        trackingEvents: [
+          OrderTrackingEvent(
+            timeLabel: '29-11-2026 13:18',
+            titleId: 'Pesanan telah diterima oleh Nadia Putri.',
+            titleEn: 'Delivered to Nadia Putri.',
+            detailId: 'Terima kasih telah berbelanja di Riana Wangi.',
+            detailEn: 'Thank you for shopping at Riana Wangi.',
+            isLatest: true,
+          ),
+          OrderTrackingEvent(
+            timeLabel: '29-11-2026 11:00',
+            titleId: 'Pesanan dalam pengantaran kurir GoSend.',
+            titleEn: 'Out for delivery via GoSend.',
+          ),
+        ],
+        subtotal: 119000,
+        shippingFee: 18000,
+        shippingDiscount: 0,
+        voucherDiscount: 0,
+        serviceFee: 1000,
+        totalAmount: 138000,
+        paymentMethod: 'QRIS',
+        isRated: false,
+      ),
+    ]);
   }
 
   // Product Reviews & Verified Purchases

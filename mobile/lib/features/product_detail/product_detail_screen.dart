@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 
@@ -30,8 +32,11 @@ class _ProductDetailScreenState extends State<ProductDetailScreen> {
   int _selectedVariantIdx = 0;
   int _quantity = 1;
 
+  Timer? _cartSnackTimer;
+
   @override
   void dispose() {
+    _cartSnackTimer?.cancel();
     _galleryController.dispose();
     super.dispose();
   }
@@ -53,13 +58,19 @@ class _ProductDetailScreenState extends State<ProductDetailScreen> {
         MaterialPageRoute<void>(builder: (_) => const CartScreen()),
       );
     } else {
-      ScaffoldMessenger.of(context).showSnackBar(
+      _cartSnackTimer?.cancel();
+      final messenger = ScaffoldMessenger.of(context);
+      messenger.hideCurrentSnackBar();
+      final controller = messenger.showSnackBar(
         SnackBar(
+          duration: const Duration(seconds: 3),
           content: Text(s.addedToCartMsg),
           action: SnackBarAction(
             label: s.yourCart,
             textColor: AppColors.accentGreen,
             onPressed: () {
+              _cartSnackTimer?.cancel();
+              messenger.hideCurrentSnackBar();
               Navigator.of(context).push(
                 MaterialPageRoute<void>(builder: (_) => const CartScreen()),
               );
@@ -67,6 +78,9 @@ class _ProductDetailScreenState extends State<ProductDetailScreen> {
           ),
         ),
       );
+      _cartSnackTimer = Timer(const Duration(seconds: 3), () {
+        controller.close();
+      });
     }
   }
 
