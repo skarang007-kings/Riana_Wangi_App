@@ -12,6 +12,16 @@ async function bootstrap(): Promise<void> {
     await db.withTransaction(async (tx) => {
       await seedDatabase(tx);
     });
+  } else {
+    const existingUsers = await db.query<{ cnt: string }>(
+      'SELECT COUNT(*) AS cnt FROM users',
+    );
+    if (Number(existingUsers.rows[0]?.cnt ?? 0) === 0) {
+      await db.withTransaction(async (tx) => {
+        await seedDatabase(tx);
+      });
+      console.log('Initial seed data applied to empty production database.');
+    }
   }
 
   const app = createApp(db);
